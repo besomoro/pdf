@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CSVしおり取込 → PDFへ登録（単一HTML）</title>
+<style>
+  :root{--fg:#111;--bg:#fafafa;--muted:#666;--accent:#0a7;--border:#ddd}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,"Noto Sans JP",sans-serif;background:var(--bg);color:var(--fg)}
+  h1{font-size:20px;margin:0 0 12px}
+  p{margin:8px 0}
+  .wrap{max-width:980px;margin:0 auto}
+  .card{background:#fff;border:1px solid var(--border);border-radius:14px;padding:16px;box-shadow:0 2px 10px rgba(0,0,0,.04);margin:12px 0}
+  .row{display:flex;flex-wrap:wrap;gap:12px}
+  .row > *{flex:1 1 280px}
+  label{font-weight:600}
+  input[type="file"]{display:block;margin-top:6px}
+  button{appearance:none;border:1px solid var(--border);background:#fff;color:var(--fg);padding:10px 14px;border-radius:12px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:transparent;color:#fff;font-weight:700}
+  button:disabled{opacity:.6;cursor:not-allowed}
+  .hint{color:var(--muted);font-size:12px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  textarea{width:100%;min-height:160px;padding:10px;border:1px solid var(--border);border-radius:10px;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .links a{display:inline-block;margin-right:10px}
+  .kbd{font-family:ui-monospace,Consolas,monospace;background:#f5f5f5;border:1px solid var(--border);border-radius:6px;padding:2px 6px}
+  details{border:1px dashed var(--border);border-radius:12px;padding:10px}
+  summary{cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CSVしおり取込 → PDFへ登録（オフライン・単一HTML）</h1>
+  <div class="card">
+    <p>1. PDFとCSVを選択  2. しおりのプレビューを確認  3. 「PDFへ登録してダウンロード」を押す</p>
+    <div class="row">
+      <div>
+        <label>PDFファイルを選択</label>
+        <input id="pdfFile" type="file" accept="application/pdf" />
+        <div class="hint">例が必要なら下の「サンプルPDFを生成」からダウンロード</div>
+      </div>
+      <div>
+        <label>CSVファイルを選択</label>
+        <input id="csvFile" type="file" accept=".csv,text/csv" />
+        <div class="hint">列定義  page,depth,title,collapsed  先頭行ヘッダー可  collapsedはtrue/false</div>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <div>
+        <label>CSV読み取り結果（しおり行）</label>
+        <textarea id="outlineText" placeholder="ここに CSV → outline 変換結果が出ます。編集してから登録も可"></textarea>
+        <div class="hint">形式  [ - ]page | [ - をdepth回 ] | title  例:  1||章  3|-|節  -5|--|小節</div>
+      </div>
+      <div>
+        <label>操作</label>
+        <div class="row">
+          <button id="btnParseCsv">CSVを読み取る</button>
+          <button id="btnApply" class="primary">PDFへ登録してダウンロード</button>
+        </div>
+        <p class="hint">変換ルール  depthは0がルート 1で子 2で孫。collapsedがtrueなら該当見出しを折りたたみ開始として登録</p>
+        <div class="links" id="resultLinks"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:16px;margin:0 0 8px">サンプルの入手</h2>
+    <div class="row">
+      <div>
+        <button id="btnSamplePdf">サンプルPDFを生成（5ページ）</button>
+      </div>
+      <div>
+        <button id="btnSampleCsv">サンプルCSVをダウンロード</button>
+      </div>
+    </div>
+    <details style="margin-top:10px">
+      <summary>CSVフォーマット詳細</summary>
+      <p>UTF-8のCSVで次の列を用意 page,depth,title,collapsed</p>
+      <ul>
+        <li>page  1始まりのページ番号（整数）</li>
+        <li>depth  0=章 1=節 2=小節…</li>
+        <li>title  しおり表示名（カンマを含む場合はダブルクォートで囲む）</li>
+        <li>collapsed  trueで折りたたみ開始  falseまたは空で展開</li>
+      </ul>
+    </details>
+  </div>
+
+  <div class="card" style="font-size:12px;color:var(--muted)">
+    <p>実装  pdf-lib と @lillallol/outline-pdf を使用（CDN読込）。すべてブラウザ内で処理し、ファイルは外部送信しません。</p>
+  </div>
+</div>
+
+<!-- pdf-lib と outline-pdf を ESM で読み込み -->
+<script type="module">
+  import * as PDFLib from "https://unpkg.com/pdf-lib/dist/pdf-lib.esm.js";
+  import { outlinePdfFactory } from "https://unpkg.com/@lillallol/outline-pdf/dist/index.esm.js";
+
+  const $ = (id) => document.getElementById(id);
+  const pdfInput = $("pdfFile");
+  const csvInput = $("csvFile");
+  const outlineText = $("outlineText");
+  const btnParseCsv = $("btnParseCsv");
+  const btnApply = $("btnApply");
+  const resultLinks = $("resultLinks");
+  const btnSampleCsv = $("btnSampleCsv");
+  const btnSamplePdf = $("btnSamplePdf");
+
+  function downloadBlob(blob, filename){
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; a.style.display='none';
+    document.body.appendChild(a); a.click();
+    setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 1000);
+  }
+
+  function csvToOutlineLines(csv){
+    // シンプルCSVパーサ  ダブルクォート考慮
+    const lines = csv.replace(/\r\n?/g, '\n').split('\n').filter(l=>l.trim().length>0);
+    if(lines.length===0) return [];
+    // ヘッダー判定（先頭にpageがあればヘッダーとみなす）
+    let idx = 0;
+    const first = lines[0].toLowerCase();
+    if(first.includes('page') && first.includes('depth') && first.includes('title')) idx = 1;
+
+    const rows = [];
+    for(let i=idx;i<lines.length;i++){
+      const row = parseCsvLine(lines[i]);
+      if(row.length===0) continue;
+      rows.push(row);
+    }
+
+    const out = [];
+    for(const r of rows){
+      const [pageRaw, depthRaw, titleRaw, collapsedRaw] = r;
+      const page = parseInt(String(pageRaw||'').trim(),10);
+      const depth = Math.max(0, parseInt(String(depthRaw||'').trim(),10)||0);
+      const title = String(titleRaw??'').trim();
+      const collapsed = String(collapsedRaw??'').trim().toLowerCase()==='true';
+      if(!Number.isFinite(page) || page<1 || !title){
+        continue; // 無効行はスキップ
+      }
+      const depthMarks = depth>0 ? '-'.repeat(depth) : '';
+      const pageStr = (collapsed?'-':'') + String(page);
+      out.push(`${pageStr}|${depthMarks}|${title}`);
+    }
+    return out;
+
+    // RFC4180のフル実装ではないが、引用符とカンマには対応
+    function parseCsvLine(line){
+      const res=[]; let cur=''; let inQuotes=false; for(let i=0;i<line.length;i++){
+        const ch=line[i];
+        if(ch==='"'){
+          if(inQuotes && line[i+1]==='"'){ cur+='"'; i++; }
+          else { inQuotes=!inQuotes; }
+        } else if(ch===',' && !inQuotes){ res.push(cur); cur=''; }
+        else { cur+=ch; }
+      } res.push(cur); return res;
+    }
+  }
+
+  btnParseCsv.addEventListener('click', async ()=>{
+    const file = csvInput.files?.[0];
+    if(!file){ alert('CSVファイルを選択してください'); return; }
+    const text = await file.text();
+    const lines = csvToOutlineLines(text);
+    outlineText.value = lines.join('\n');
+  });
+
+  btnApply.addEventListener('click', async ()=>{
+    try{
+      const pdfFile = pdfInput.files?.[0];
+      if(!pdfFile){ alert('PDFファイルを選択してください'); return; }
+      const pdfBase64 = await fileToBase64(pdfFile);
+
+      let outline = outlineText.value.trim();
+      if(!outline){
+        if(csvInput.files?.[0]){
+          const text = await csvInput.files[0].text();
+          const lines = csvToOutlineLines(text);
+          outline = lines.join('\n');
+          outlineText.value = outline;
+        } else {
+          alert('CSVを読み取るか、しおり行を入力してください');
+          return;
+        }
+      }
+
+      const outlinePdf = outlinePdfFactory(PDFLib);
+      const pdfDoc = await outlinePdf({ pdf: pdfBase64.split(',')[1] || pdfBase64, outline });
+      const bytes = await pdfDoc.save();
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const outName = addSuffix(pdfFile.name, '.outlined');
+      downloadBlob(blob, outName);
+      resultLinks.innerHTML = `<a href="#" class="kbd">${outName}</a> を保存しました`;
+    }catch(err){
+      console.error(err);
+      alert('処理に失敗しました。CSVとPDFを確認してください。詳細はコンソールを参照。');
+    }
+  });
+
+  function addSuffix(name, suffix){
+    const i = name.lastIndexOf('.');
+    if(i>0) return name.slice(0,i)+suffix+name.slice(i); else return name+suffix;
+  }
+
+  async function fileToBase64(file){
+    return new Promise((resolve,reject)=>{
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = reject;
+      fr.readAsDataURL(file);
+    });
+  }
+
+  btnSampleCsv.addEventListener('click', ()=>{
+    const csv = `page,depth,title,collapsed\n1,0,はじめに,false\n2,0,第1章,TRUE\n2,1,背景,false\n3,1,目的,false\n4,0,第2章,false\n4,1,方法,false\n5,0,付録,false\n`;
+    const blob = new Blob([csv],{type:'text/csv;charset=utf-8'});
+    downloadBlob(blob,'sample_bookmarks.csv');
+  });
+
+  btnSamplePdf.addEventListener('click', async ()=>{
+    const pdfDoc = await PDFLib.PDFDocument.create();
+    const font = await pdfDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+    for(let i=1;i<=5;i++){
+      const page = pdfDoc.addPage([595.28,841.89]); // A4pt
+      const { width, height } = page.getSize();
+      page.drawText(`Sample Page ${i}`,{ x: 50, y: height-80, size: 28, font });
+      page.drawText('これはサンプルPDFです。CSVからしおりを登録できます。',{ x: 50, y: height-120, size: 12, font });
+    }
+    const bytes = await pdfDoc.save();
+    downloadBlob(new Blob([bytes],{type:'application/pdf'}),'sample.pdf');
+  });
+</script>
+</body>
+</html>
